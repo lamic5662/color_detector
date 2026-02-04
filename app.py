@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import cv2
 import streamlit as st
+from PIL import Image
 
 from core.crop import auto_crop_roi, paste_mask_back
 from core.align import align_to_reference
@@ -22,14 +23,21 @@ from core.autofix import fill_holes_from_reference, apply_fix_pattern_overlay
 # --------------------- Utils ---------------------
 
 def read_image(uploaded_file):
-    data = np.frombuffer(uploaded_file.read(), dtype=np.uint8)
-    img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+    raw = uploaded_file.read()
+    img_array = np.frombuffer(raw, dtype=np.uint8)
+    img = cv2.imdecode(img_array, cv2.IMREAD_UNCHANGED)
     if img is None:
-        raise ValueError("Could not decode image. Use PNG/JPG/TGA.")
-    if len(img.shape) == 2:
-        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    elif img.shape[2] == 4:
-        img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+        try:
+            pil_img = Image.open(io.BytesIO(raw)).convert("RGBA")
+            rgba = np.array(pil_img)
+            img = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
+        except Exception as exc:
+            raise ValueError("Could not decode image. Use PNG/JPG/TGA.") from exc
+    else:
+        if len(img.shape) == 2:
+            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        elif img.shape[2] == 4:
+            img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
     return img
 
 
@@ -384,12 +392,15 @@ def process_one(final_bgr, file_name="frame.png", lineart_override=None, shadow_
     af_line_u8 = None
     af_inside_u8 = None
     autofill_tones = None
+    used_expand = None
+    labels_map = None
     if enable_autofill and (lineart_bgr is not None) and (model_bgr is not None):
-        autofill_base, af_line_u8, af_inside_u8 = autofill_from_model(
-            lineart_bgr,
-            model_bgr,
+        autofill_base, af_line_u8, af_inside_u8, used_expand, labels_map = autofill_from_model_leak_safe(
+            lineart_bgr=lineart_bgr,
+            model_bgr=model_bgr,
             line_thresh=int(af_line_thresh),
-            line_expand=int(af_line_expand),
+            line_expand_start=int(af_line_expand),
+            line_expand_max=int(af_line_expand),
             min_region_area=int(af_min_region_area),
         )
 
@@ -634,6 +645,8 @@ def process_one(final_bgr, file_name="frame.png", lineart_override=None, shadow_
         "tone_results": tone_results,
         "autofill_base": autofill_base,
         "autofill_tones": autofill_tones,
+        "autofill_gapclose_px": used_expand,
+        "autofill_labels": labels_map,
         "fixed_base": fixed_base,
         "fixed_tones": fixed_tones,
         "fix_mask": fix_mask,
